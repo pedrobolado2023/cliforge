@@ -1,0 +1,15 @@
+node_modules/
+.env
+ffmpeg/
+uploads/
+output/
+
+# Cookies de sessão — nunca commitar
+server/config/tiktok_cookies.txt
+server/config/*.txt
+
+# Logs e temporários
+*.log
+.DS_Store
+Thumbs.db
+scratch/

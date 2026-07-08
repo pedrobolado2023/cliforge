@@ -1,0 +1,28 @@
+# Dependências instaladas no container
+node_modules/
+
+# Dados locais — serão volumes persistentes no servidor
+uploads/
+output/
+
+# Arquivos sensíveis
+.env
+*.log
+*.key
+*.pem
+
+# Arquivos do sistema operacional
+.DS_Store
+Thumbs.db
+
+# Arquivos de desenvolvimento
+scratch/
+.agents/
+*.test.js
+
+# Git
+.git/
+.gitignore
+
+# Documentação local
+README.md

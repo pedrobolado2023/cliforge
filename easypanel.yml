@@ -1,0 +1,60 @@
+# ============================================================
+# EasyPanel App Template — ClipForge AI
+# Import this file at: EasyPanel → Projects → Import Template
+# ============================================================
+
+services:
+  - type: app
+    data:
+      projectName: clipforge-ai
+      serviceName: app
+      source:
+        type: github
+        # Troque pelo seu repositório
+        repo: seu-usuario/clipforge-ai
+        ref: main
+        autoDeploy: true
+      build:
+        type: dockerfile
+      deploy:
+        replicas: 1
+        # Recursos mínimos recomendados
+        # 2 vCPU e 2GB RAM para processar vídeos
+        resources:
+          memoryReservation: 512
+          memoryLimit: 2048
+          cpuReservation: 250
+          cpuLimit: 2000
+      ports:
+        - published: 80
+          target: 3000
+      # Variáveis de ambiente — configure no EasyPanel UI
+      env: |
+        NODE_ENV=production
+        PORT=3000
+        GROQ_API_KEY=$(SECRET_GROQ_API_KEY)
+        YOUTUBE_CLIENT_ID=$(SECRET_YOUTUBE_CLIENT_ID)
+        YOUTUBE_CLIENT_SECRET=$(SECRET_YOUTUBE_CLIENT_SECRET)
+        YOUTUBE_REDIRECT_URI=https://$(PRIMARY_DOMAIN)/auth/youtube/callback
+        YOUTUBE_REFRESH_TOKEN=$(SECRET_YOUTUBE_REFRESH_TOKEN)
+        INSTAGRAM_ACCESS_TOKEN=$(SECRET_INSTAGRAM_ACCESS_TOKEN)
+        INSTAGRAM_USER_ID=$(SECRET_INSTAGRAM_USER_ID)
+        PUBLIC_URL=https://$(PRIMARY_DOMAIN)
+        USE_QUEUE=false
+      # Volumes persistentes — dados sobrevivem a redeploys
+      mounts:
+        - type: volume
+          name: uploads
+          mountPath: /app/uploads
+        - type: volume
+          name: output
+          mountPath: /app/output
+        - type: volume
+          name: config
+          mountPath: /app/server/config
+      # Domínio com HTTPS automático
+      domains:
+        - host: $(PRIMARY_DOMAIN)
+          port: 3000
+          # Necessário para uploads de vídeos grandes
+          https: true
