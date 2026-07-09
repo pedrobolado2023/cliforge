@@ -44,7 +44,8 @@ RUN apt-get update && apt-get install -y \
 
 # 2. Copiar package.json e instalar dependências Node
 COPY package*.json ./
-RUN npm ci --omit=dev
+# --ignore-scripts evita que yt-dlp-exec verifique o binário python no build
+RUN npm ci --omit=dev --ignore-scripts
 
 # 3. Instalar browsers do Playwright (versão correta para o package instalado)
 RUN npx playwright install chromium
