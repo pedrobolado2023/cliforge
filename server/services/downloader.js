@@ -1,19 +1,52 @@
-const ytDlp = require('yt-dlp-exec');
+const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+
+// Usa o yt-dlp do sistema (instalado via apt no Docker)
+// Em desenvolvimento local no Windows, tenta o binário local
+const YT_DLP_BIN = process.env.YT_DLP_PATH || 'yt-dlp';
+
+/**
+ * Executa yt-dlp como subprocess e retorna stdout como string
+ */
+function runYtDlp(args) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(YT_DLP_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+
+    proc.stdout.on('data', (d) => { stdout += d.toString(); });
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+
+    proc.on('close', (code) => {
+      if (code === 0) {
+        resolve(stdout);
+      } else {
+        reject(new Error(`yt-dlp saiu com código ${code}: ${stderr.slice(0, 500)}`));
+      }
+    });
+
+    proc.on('error', (err) => {
+      reject(new Error(`Não foi possível iniciar yt-dlp ("${YT_DLP_BIN}"): ${err.message}. Verifique se o yt-dlp está instalado.`));
+    });
+  });
+}
 
 /**
  * Get metadata/info from a YouTube URL without downloading
  */
 async function getVideoInfo(url) {
-  const info = await ytDlp(url, {
-    dumpSingleJson: true,
-    noWarnings: true,
-    noCallHome: true,
-    noCheckCertificates: true,
-    preferFreeFormats: true,
-    youtubeSkipDashManifest: true,
-  });
+  const raw = await runYtDlp([
+    url,
+    '--dump-single-json',
+    '--no-warnings',
+    '--no-call-home',
+    '--no-check-certificates',
+    '--prefer-free-formats',
+    '--youtube-skip-dash-manifest',
+  ]);
+
+  const info = JSON.parse(raw);
 
   return {
     title: info.title,
@@ -39,104 +72,90 @@ async function getVideoInfo(url) {
  */
 async function downloadVideo(url, outputPath, onProgress = null) {
   return new Promise((resolve, reject) => {
-    // Resolve ffmpeg path to pass to yt-dlp so it can merge video and audio
-    let ffmpegPath = '';
+    // Resolve ffmpeg path para passar ao yt-dlp para merge de streams
+    let ffmpegLocation = '';
     try {
       if (process.env.FFMPEG_PATH) {
-        ffmpegPath = process.env.FFMPEG_PATH;
+        ffmpegLocation = process.env.FFMPEG_PATH;
       } else {
         const ffmpegInstaller = require('@ffmpeg-installer/ffmpeg');
-        ffmpegPath = ffmpegInstaller.path;
+        ffmpegLocation = ffmpegInstaller.path;
       }
-      console.log(`[Downloader] Passing FFmpeg location to yt-dlp: ${ffmpegPath}`);
+      console.log(`[Downloader] Passing FFmpeg location to yt-dlp: ${ffmpegLocation}`);
     } catch (e) {
-      console.warn('[Downloader] Bundled FFmpeg not found, letting yt-dlp resolve it automatically.');
+      console.warn('[Downloader] Bundled FFmpeg not found, yt-dlp will use system ffmpeg.');
     }
 
-    // yt-dlp format: best quality up to 1080p, prefer mp4
     const outputTemplate = outputPath + '.%(ext)s';
 
-    const options = {
-      output: outputTemplate,
-      format: 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best',
-      mergeOutputFormat: 'mp4',
-      noWarnings: true,
-      noCallHome: true,
-      noCheckCertificates: true,
-      addMetadata: false,
-      noPlaylist: true,         // Only download single video, not playlist
-      limitRate: '50M',         // Max 50MB/s to not overload the system
-    };
+    const args = [
+      url,
+      '--output', outputTemplate,
+      '--format', 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best',
+      '--merge-output-format', 'mp4',
+      '--no-warnings',
+      '--no-call-home',
+      '--no-check-certificates',
+      '--no-playlist',
+    ];
 
-    if (ffmpegPath) {
-      options.ffmpegLocation = ffmpegPath;
+    if (ffmpegLocation) {
+      args.push('--ffmpeg-location', ffmpegLocation);
     }
 
-    const subprocess = ytDlp.exec(url, options);
+    console.log(`[Downloader] Iniciando download: ${url}`);
+    const proc = spawn(YT_DLP_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
 
     let finalPath = outputPath + '.mp4';
 
-    subprocess.stdout.on('data', (data) => {
+    proc.stdout.on('data', (data) => {
       const line = data.toString();
       console.log(`[YT-DLP] ${line.trim()}`);
 
       // Parse download progress
       const progressMatch = line.match(/\[download\]\s+([\d.]+)%\s+of\s+[\d.]+\w+\s+at\s+([\d.]+\w\/s)\s+ETA\s+(\S+)/);
       if (progressMatch && onProgress) {
-        const percent = parseFloat(progressMatch[1]);
-        const speed = progressMatch[2];
-        const eta = progressMatch[3];
-        onProgress({ percent, speed, eta });
-      }
-
-      // Detect output filename
-      const destMatch = line.match(/\[download\] Destination: (.+)/);
-      if (destMatch) {
-        finalPath = destMatch[1].trim();
+        onProgress({
+          percent: parseFloat(progressMatch[1]),
+          speed: progressMatch[2],
+          eta: progressMatch[3]
+        });
       }
 
       // Detect merged output filename
       const mergeMatch = line.match(/\[Merger\] Merging formats into "(.+)"/);
-      if (mergeMatch) {
-        finalPath = mergeMatch[1].trim();
-      }
+      if (mergeMatch) finalPath = mergeMatch[1].trim();
     });
 
-    subprocess.stderr.on('data', (data) => {
+    proc.stderr.on('data', (data) => {
       const line = data.toString().trim();
       if (line && !line.includes('WARNING')) {
         console.error(`[YT-DLP Error] ${line}`);
       }
     });
 
-    subprocess.on('close', (code) => {
+    proc.on('close', (code) => {
       if (code === 0) {
-        // Find the actual file downloaded
+        // Find the actual downloaded file
         const dir = path.dirname(outputPath);
         const base = path.basename(outputPath);
         const files = fs.readdirSync(dir).filter(f => f.startsWith(base));
 
-        // Robust file selection:
-        // 1. Look for merged/standard .mp4 (without format suffix like .f140 or .f399)
-        // 2. Look for any .mp4
-        // 3. Fallback to first file
         let finalFile = files.find(f => f.endsWith('.mp4') && !/\.f\d+\.mp4$/.test(f));
         if (!finalFile) finalFile = files.find(f => f.endsWith('.mp4'));
         if (!finalFile) finalFile = files[0];
 
-        if (finalFile) {
-          finalPath = path.join(dir, finalFile);
-        }
+        if (finalFile) finalPath = path.join(dir, finalFile);
 
-        console.log(`[YT-DLP] Download complete selected file: ${finalPath}`);
+        console.log(`[YT-DLP] Download completo: ${finalPath}`);
         resolve(finalPath);
       } else {
-        reject(new Error(`yt-dlp exited with code ${code}. Video may be private, age-restricted or unavailable.`));
+        reject(new Error(`yt-dlp saiu com código ${code}. O vídeo pode ser privado, com restrição de idade ou indisponível.`));
       }
     });
 
-    subprocess.on('error', (err) => {
-      reject(new Error(`yt-dlp error: ${err.message}`));
+    proc.on('error', (err) => {
+      reject(new Error(`Não foi possível iniciar yt-dlp: ${err.message}. Certifique-se de que o yt-dlp está instalado.`));
     });
   });
 }
